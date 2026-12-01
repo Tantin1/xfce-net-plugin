@@ -1814,7 +1814,11 @@ popup_apply_style (NetPopup *popup)
     case NET_POPUP_STYLE_ATTACHED: floating = FALSE; break;
     default: floating = composited && radius >= POPUP_ROUND_MIN; break;
     }
-    gboolean want = floating && composited;
+    /* Ventana transparente siempre que haya compositor, también pegada al
+     * panel: así los fundidos de entrada y salida (que solo animan el
+     * contenido) funcionan en los dos estilos. Pegada, el marco cubre toda
+     * la ventana con esquinas rectas: se ve igual que con ventana opaca. */
+    gboolean want = composited;
 
     if (!popup->style_applied || want != popup->rgba_active) {
         if (gtk_widget_get_realized (win) && !gtk_widget_get_visible (win))
@@ -1833,8 +1837,9 @@ popup_apply_style (NetPopup *popup)
         gtk_style_context_remove_class (wctx, "net-rounded");
 
     /* Los colores son siempre los del menú; el estilo solo cambia la
-     * separación y las esquinas (redondeadas solo con transparencia). */
-    popup_set_round (popup, popup->rgba_active ? radius : 0);
+     * separación y las esquinas (redondeadas solo flotando y con
+     * transparencia: pegada al panel van rectas). */
+    popup_set_round (popup, (floating && popup->rgba_active) ? radius : 0);
 
     /* Separación del panel: flotante sí, pegada no. */
     popup->float_gap = floating ? POPUP_FLOAT_GAP : 0;

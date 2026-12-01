@@ -259,6 +259,53 @@ sub_close (RowData *rd, GtkWidget *child)
     gtk_revealer_set_reveal_child (rev, FALSE);
 }
 
+/* ---------- textos que no ensanchan el popup ----------
+ *
+ * Dentro de la lista, lo único que puede ensanchar el popup es el ancho
+ * MÍNIMO de lo que se ve: un texto sin salto de línea pide todo su largo.
+ * Medido en los 11 idiomas (nov-2026), se pasaban del ancho configurado:
+ * la confirmación de Olvidar con un nombre de red largo (hasta 412 px),
+ * "Reintentar con la contraseña guardada" (340 px), "El último intento de
+ * conexión falló" (299 px) y el aviso "Sin contraseña guardada" dentro del
+ * botón del QR (346 px). Ahora esos textos bajan de renglón. Conectar,
+ * Desconectar, Detalles y Mostrar/Ocultar QR entran siempre (máximo 258 px
+ * con 262 disponibles en el popup más angosto): no necesitan nada. */
+
+/* Botón cuyo texto baja de renglón (centrado) si no entra. Si después se
+ * le cambia el texto (gtk_button_set_label, "Conectando…"), GTK pone una
+ * etiqueta nueva sin salto: es corta y entra igual. */
+static GtkWidget *
+wrap_button_new (const gchar *text)
+{
+    GtkWidget *btn = gtk_button_new_with_label (text);
+    GtkWidget *lbl = gtk_bin_get_child (GTK_BIN (btn));
+    if (GTK_IS_LABEL (lbl)) {
+        gtk_label_set_line_wrap (GTK_LABEL (lbl), TRUE);
+        gtk_label_set_justify   (GTK_LABEL (lbl), GTK_JUSTIFY_CENTER);
+    }
+    return btn;
+}
+
+/* Aviso debajo de los botones Mostrar QR / Detalles ("Sin contraseña
+ * guardada", "Error de QR"). Antes reemplazaba el texto del botón, y en
+ * varios idiomas el botón quedaba más ancho que el popup. text NULL: ocultar. */
+static void
+qr_show_message (GtkWidget *qr_btn, const gchar *text, gboolean error)
+{
+    GtkWidget *msg = qr_btn ? g_object_get_data (G_OBJECT (qr_btn), "qr-msg") : NULL;
+    if (!msg)
+        return;
+    if (!text) {
+        gtk_widget_hide (msg);
+        return;
+    }
+    GtkStyleContext *ctx = gtk_widget_get_style_context (msg);
+    gtk_style_context_remove_class (ctx, error ? "dim-label" : "error");
+    gtk_style_context_add_class    (ctx, error ? "error" : "dim-label");
+    gtk_label_set_text (GTK_LABEL (msg), text);
+    gtk_widget_show (msg);
+}
+
 /* ---------- callback botón "Mostrar QR" ---------- */
 
 static void
@@ -271,6 +318,8 @@ on_qr_clicked (GtkWidget *btn, gpointer rd_ptr)
     RowData   *rd  = rd_ptr;
     GtkWidget *da  = rd->qr_drawing_area;
     if (!da) return;
+
+    qr_show_message (btn, NULL, FALSE);   /* aviso de un intento anterior */
 
     if (sub_is_open (da)) {
         sub_close (rd, da);   /* se pliega */
@@ -295,10 +344,7 @@ on_qr_clicked (GtkWidget *btn, gpointer rd_ptr)
                       ? nm_get_profile_password (rd->popup->conn, rd->profile_path)
                       : nm_get_saved_password (rd->popup->conn, rd->ssid);
     if (!password) {
-        {
-            GtkWidget *lbl = g_object_get_data (G_OBJECT (btn), "qr-label");
-            if (lbl) gtk_label_set_text (GTK_LABEL (lbl), _("No saved password"));
-        }
+        qr_show_message (btn, _("No saved password"), FALSE);
         return;
     }
 
@@ -315,10 +361,7 @@ on_qr_clicked (GtkWidget *btn, gpointer rd_ptr)
     secure_wipe_free (wifi_str);
 
     if (!qr) {
-        {
-            GtkWidget *lbl = g_object_get_data (G_OBJECT (btn), "qr-label");
-            if (lbl) gtk_label_set_text (GTK_LABEL (lbl), _("QR error"));
-        }
+        qr_show_message (btn, _("QR error"), TRUE);
         return;
     }
 
@@ -806,6 +849,7 @@ on_forget_clicked (GtkWidget *btn, gpointer rd_ptr)
     if (rd->action_row)        gtk_widget_hide (rd->action_row);
     if (rd->autoconnect_check) gtk_widget_hide (rd->autoconnect_check);
     if (rd->qr_btn)            gtk_widget_hide (rd->qr_btn);
+    qr_show_message (rd->qr_btn, NULL, FALSE);
     if (rd->qr_drawing_area)   gtk_widget_hide (rd->qr_drawing_area);
     if (rd->details_btn)       gtk_widget_hide (rd->details_btn);
     if (rd->details_box)       gtk_widget_hide (rd->details_box);
@@ -1093,6 +1137,7 @@ on_details_clicked (GtkWidget *btn, gpointer rd_ptr)
     if (!db) return;
 
     if (!sub_is_open (db)) {
+        qr_show_message (rd->qr_btn, NULL, FALSE);
         /* Cerrar QR si estaba abierto (de golpe: nunca dos animaciones) */
         if (rd->qr_drawing_area && gtk_widget_get_visible (rd->qr_drawing_area)) {
             sub_hide_now (rd, rd->qr_drawing_area);
@@ -1536,6 +1581,7 @@ make_ap_row (NmAccessPoint *ap, NetPopup *popup, const gchar *device_path,
                 gtk_style_context_add_class (
                     gtk_widget_get_style_context (fail_label), "error");
                 gtk_label_set_xalign (GTK_LABEL (fail_label), 0.0);
+                gtk_label_set_line_wrap (GTK_LABEL (fail_label), TRUE);
                 gtk_box_pack_start (GTK_BOX (expand_box), fail_label,
                                     FALSE, FALSE, 0);
                 gtk_widget_show (fail_label);
@@ -1684,6 +1730,17 @@ make_ap_row (NmAccessPoint *ap, NetPopup *popup, const gchar *device_path,
 
         gtk_box_pack_start (GTK_BOX (expand_box), sec_row, FALSE, FALSE, 0);
         gtk_widget_show (sec_row);
+
+        /* Aviso del QR (qr_show_message), oculto hasta que haga falta. */
+        if (qr_btn) {
+            GtkWidget *qr_msg = gtk_label_new (NULL);
+            gtk_label_set_xalign (GTK_LABEL (qr_msg), 0.0);
+            gtk_label_set_line_wrap (GTK_LABEL (qr_msg), TRUE);
+            gtk_box_pack_start (GTK_BOX (expand_box), qr_msg, FALSE, FALSE, 0);
+            gtk_widget_set_no_show_all (qr_msg, TRUE);
+            gtk_widget_hide (qr_msg);
+            g_object_set_data (G_OBJECT (qr_btn), "qr-msg", qr_msg);
+        }
     }
 
     /* Área de dibujo del QR */
@@ -1772,6 +1829,10 @@ make_ap_row (NmAccessPoint *ap, NetPopup *popup, const gchar *device_path,
         GtkWidget *confirm_label = gtk_label_new (confirm_text);
         g_free (confirm_text);
         gtk_label_set_xalign (GTK_LABEL (confirm_label), 0.0);
+        /* Baja de renglón; WORD_CHAR corta también dentro de un nombre de
+         * red sin espacios, que si no pediría todo su largo. */
+        gtk_label_set_line_wrap      (GTK_LABEL (confirm_label), TRUE);
+        gtk_label_set_line_wrap_mode (GTK_LABEL (confirm_label), PANGO_WRAP_WORD_CHAR);
         gtk_box_pack_start (GTK_BOX (confirm_box), confirm_label, FALSE, FALSE, 0);
 
         GtkWidget *confirm_btns_row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4);
@@ -1875,15 +1936,13 @@ make_ap_row (NmAccessPoint *ap, NetPopup *popup, const gchar *device_path,
         gtk_label_set_line_wrap (GTK_LABEL (why), TRUE);
         gtk_box_pack_start (GTK_BOX (rd->state_a_box), why, FALSE, FALSE, 0);
 
-        rd->retry_btn = gtk_button_new_with_label (
-            _("Retry with saved password"));
+        rd->retry_btn = wrap_button_new (_("Retry with saved password"));
         gtk_widget_set_hexpand (rd->retry_btn, FALSE);
         gtk_widget_set_halign  (rd->retry_btn, GTK_ALIGN_FILL);
         gtk_box_pack_start (GTK_BOX (rd->state_a_box), rd->retry_btn,
                             TRUE, TRUE, 0);
 
-        rd->try_other_btn = gtk_button_new_with_label (
-            _("Try a different password"));
+        rd->try_other_btn = wrap_button_new (_("Try a different password"));
         gtk_widget_set_hexpand (rd->try_other_btn, FALSE);
         gtk_widget_set_halign  (rd->try_other_btn, GTK_ALIGN_FILL);
         gtk_box_pack_start (GTK_BOX (rd->state_a_box), rd->try_other_btn,
